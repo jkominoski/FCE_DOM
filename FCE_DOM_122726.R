@@ -120,6 +120,104 @@ a<- ggplot(df_dom.long, aes(factor(Year), value, group = variable, color=variabl
   ylab("Water Level (cm)")+
   theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))
 
+# install.packages(c("dplyr", "ggplot2", "emmeans")) # run once if needed
+library(dplyr)
+library(ggplot2)
+library(emmeans)
+
+# 1. Compute annual maximum water level per Ecosystem (2012–2022)
+df_wl_max <- df_dom.long %>%
+  mutate(
+    Year  = as.numeric(as.character(Year)),
+    value = as.numeric(value)
+  ) %>%
+  filter(!is.na(Year), !is.na(value), !is.na(Ecosystem), Year >= 2012, Year <= 2022) %>%
+  group_by(Ecosystem, Year) %>%
+  summarise(max_wl = max(value, na.rm = TRUE), .groups = "drop")
+
+# 2. Per-ecosystem trend analysis (OLS linear regression + Spearman rank check)
+trend_by_eco <- df_wl_max %>%
+  group_by(Ecosystem) %>%
+  group_modify(~ {
+    n_yrs <- nrow(.x)
+    if (n_yrs >= 3) {
+      fit   <- lm(max_wl ~ Year, data = .x)
+      sm    <- summary(fit)
+      sp    <- cor.test(.x$Year, .x$max_wl, method = "spearman", exact = FALSE)
+      tibble(
+        n_years       = n_yrs,
+        min_max_wl    = min(.x$max_wl),
+        max_max_wl    = max(.x$max_wl),
+        mean_max_wl   = mean(.x$max_wl),
+        slope_cm_yr   = coef(fit)[["Year"]],
+        r2            = sm$r.squared,
+        lm_p_value    = sm$coefficients["Year", "Pr(>|t|)"],
+        spearman_rho  = unname(sp$estimate),
+        spearman_p    = sp$p.value
+      )
+    } else {
+      tibble(
+        n_years = n_yrs, min_max_wl = NA_real_, max_max_wl = NA_real_,
+        mean_max_wl = NA_real_, slope_cm_yr = NA_real_, r2 = NA_real_,
+        lm_p_value = NA_real_, spearman_rho = NA_real_, spearman_p = NA_real_
+      )
+    }
+  }) %>%
+  ungroup() %>%
+  mutate(
+    sig = case_when(
+      is.na(lm_p_value)  ~ "",
+      lm_p_value < 0.001 ~ "***",
+      lm_p_value < 0.01  ~ "**",
+      lm_p_value < 0.05  ~ "*",
+      TRUE               ~ ""
+    ),
+    across(c(min_max_wl, max_max_wl, mean_max_wl, slope_cm_yr, r2, spearman_rho), ~ round(.x, 3)),
+    across(c(lm_p_value, spearman_p), ~ signif(.x, 3))
+  )
+
+print(trend_by_eco)
+write.csv(trend_by_eco, "max_water_level_trends_by_ecosystem.csv", row.names = FALSE)
+
+# 3. Compare max water level trends AMONG ecosystems (Year × Ecosystem interaction)
+# Center Year at 2012 so intercepts represent estimated 2012 max water level
+df_wl_max <- df_wl_max %>% mutate(Year_c = Year - 2012)
+
+fit_ancova <- lm(max_wl ~ Year_c * Ecosystem, data = df_wl_max)
+print(anova(fit_ancova))  # Tests: overall Year trend, Ecosystem differences, and Year:Ecosystem slope differences
+
+# Pairwise comparison of slopes (cm/yr) among ecosystems (Tukey-adjusted)
+slope_comps <- emtrends(fit_ancova, pairwise ~ Ecosystem, var = "Year_c", adjust = "tukey")
+print(slope_comps$emtrends)   # Slope ± 95% CI per ecosystem
+print(slope_comps$contrasts)  # Pairwise tests of whether slopes differ
+
+# 4. Plot annual max water levels with OLS trend lines per ecosystem
+p_max_wl <- ggplot(df_dom.long %>% filter(Year >= 2012, Year <= 2022),
+                   aes(x = as.numeric(as.character(Year)), y = value)) +
+  geom_point(color = "blue", alpha = 0.25) +
+  geom_line(data = df_wl_max, aes(x = Year, y = max_wl), color = "blue", linewidth = 0.8) +
+  geom_point(data = df_wl_max, aes(x = Year, y = max_wl, shape = Ecosystem), color = "blue", size = 3) +
+  geom_smooth(data = df_wl_max, aes(x = Year, y = max_wl),
+              method = "lm", se = TRUE, color = "black", linetype = "dashed", linewidth = 0.8) +
+  scale_shape_manual(values = c(21, 19, 15, 22, 17)) +
+  scale_x_continuous(breaks = 2012:2022) +
+  facet_wrap(~ Ecosystem) +
+  labs(
+    title    = "Annual Maximum Water Level by Ecosystem (2012–2022)",
+    subtitle = "Faint points: all observations | Blue line/points: annual max | Dashed line: OLS trend (±95% CI)",
+    x        = "Year",
+    y        = "Water Level (cm)"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title      = element_text(face = "bold"),
+    legend.position = "none",
+    axis.text.x     = element_text(angle = 90, vjust = 0.5, hjust = 1)
+  )
+
+print(p_max_wl)
+ggsave("max_water_level_trends_by_ecosystem.png", plot = p_max_wl, width = 12, height = 7, dpi = 300)
+
 ###DOC by Ecosystem Time-Series Plot
 df_dom.long <- dom %>% 
   select("Year", "Ecosystem", "DOC") %>% 
@@ -140,6 +238,107 @@ a<- ggplot(df_dom.long, aes(factor(Year), value, group = variable, color=variabl
   scale_x_discrete(limits = c("2012","2013","2014","2015","2016","2017","2018","2019","2020","2021","2022")) +
   ylab(expression("DOC" ~ (mg ~ L^-1)))+
   theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))
+
+# install.packages(c("dplyr", "tidyr", "ggplot2", "emmeans")) # run once if needed
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(emmeans)
+
+# 1. Pivot DOC & compute annual maximum DOC per Ecosystem (2012–2022)
+df_dom.long <- dom %>%
+  select(Year, Ecosystem, DOC) %>%
+  pivot_longer(c(-Ecosystem, -Year), names_to = "variable", values_to = "value") %>%
+  mutate(
+    Year  = as.numeric(as.character(Year)),
+    value = as.numeric(value)
+  ) %>%
+  filter(!is.na(Year), !is.na(value), !is.na(Ecosystem), Year >= 2012, Year <= 2022)
+
+df_doc_max <- df_dom.long %>%
+  group_by(Ecosystem, Year) %>%
+  summarise(max_doc = max(value, na.rm = TRUE), .groups = "drop")
+
+# 2. Per-ecosystem trend analysis (OLS linear regression + Spearman rank check)
+doc_trend_by_eco <- df_doc_max %>%
+  group_by(Ecosystem) %>%
+  group_modify(~ {
+    n_yrs <- nrow(.x)
+    if (n_yrs >= 3) {
+      fit <- lm(max_doc ~ Year, data = .x)
+      sm  <- summary(fit)
+      sp  <- cor.test(.x$Year, .x$max_doc, method = "spearman", exact = FALSE)
+      tibble(
+        n_years       = n_yrs,
+        min_max_doc   = min(.x$max_doc),
+        max_max_doc   = max(.x$max_doc),
+        mean_max_doc  = mean(.x$max_doc),
+        slope_mg_L_yr = coef(fit)[["Year"]],
+        r2            = sm$r.squared,
+        lm_p_value    = sm$coefficients["Year", "Pr(>|t|)"],
+        spearman_rho  = unname(sp$estimate),
+        spearman_p    = sp$p.value
+      )
+    } else {
+      tibble(
+        n_years = n_yrs, min_max_doc = NA_real_, max_max_doc = NA_real_,
+        mean_max_doc = NA_real_, slope_mg_L_yr = NA_real_, r2 = NA_real_,
+        lm_p_value = NA_real_, spearman_rho = NA_real_, spearman_p = NA_real_
+      )
+    }
+  }) %>%
+  ungroup() %>%
+  mutate(
+    sig = case_when(
+      is.na(lm_p_value)  ~ "",
+      lm_p_value < 0.001 ~ "***",
+      lm_p_value < 0.01  ~ "**",
+      lm_p_value < 0.05  ~ "*",
+      TRUE               ~ ""
+    ),
+    across(c(min_max_doc, max_max_doc, mean_max_doc, slope_mg_L_yr, r2, spearman_rho), ~ round(.x, 3)),
+    across(c(lm_p_value, spearman_p), ~ signif(.x, 3))
+  )
+
+print(doc_trend_by_eco)
+write.csv(doc_trend_by_eco, "max_doc_trends_by_ecosystem.csv", row.names = FALSE)
+
+# 3. Compare max DOC trends AMONG ecosystems (Year × Ecosystem interaction)
+df_doc_max <- df_doc_max %>% mutate(Year_c = Year - 2012)
+
+fit_doc_ancova <- lm(max_doc ~ Year_c * Ecosystem, data = df_doc_max)
+print(anova(fit_doc_ancova))  # Tests: Year trend, Ecosystem differences, & Year:Ecosystem slope differences
+
+# Pairwise comparison of slopes (mg L^-1 yr^-1) among ecosystems (Tukey-adjusted)
+doc_slope_comps <- emtrends(fit_doc_ancova, pairwise ~ Ecosystem, var = "Year_c", adjust = "tukey")
+print(doc_slope_comps$emtrends)   # Slope ± 95% CI per ecosystem
+print(doc_slope_comps$contrasts)  # Pairwise tests of whether slopes differ
+
+# 4. Plot annual max DOC with OLS trend lines per ecosystem
+p_max_doc <- ggplot(df_dom.long, aes(x = Year, y = value)) +
+  geom_point(color = "black", alpha = 0.25) +
+  geom_line(data = df_doc_max, aes(x = Year, y = max_doc), color = "black", linewidth = 0.8) +
+  geom_point(data = df_doc_max, aes(x = Year, y = max_doc, shape = Ecosystem), color = "black", size = 3) +
+  geom_smooth(data = df_doc_max, aes(x = Year, y = max_doc),
+              method = "lm", se = TRUE, color = "red3", linetype = "dashed", linewidth = 0.8) +
+  scale_shape_manual(values = c(21, 19, 15, 22, 17)) +
+  scale_x_continuous(breaks = 2012:2022) +
+  facet_wrap(~ Ecosystem) +
+  labs(
+    title    = expression("Annual Maximum DOC by Ecosystem (2012–2022)"),
+    subtitle = "Faint points: all observations | Black line/points: annual max | Red dashed line: OLS trend (±95% CI)",
+    x        = "Year",
+    y        = expression("DOC" ~ (mg ~ L^-1))
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title      = element_text(face = "bold"),
+    legend.position = "none",
+    axis.text.x     = element_text(angle = 90, vjust = 0.5, hjust = 1)
+  )
+
+print(p_max_doc)
+ggsave("max_doc_trends_by_ecosystem.png", plot = p_max_doc, width = 12, height = 7, dpi = 300)
 
 ###DOC & HIX-BIX plot
 a<- ggplot(dom, aes(x=Date, y=DOC))+
@@ -518,7 +717,7 @@ df_max <- df_dom.long %>%
   group_by(Ecosystem, variable, WaterLevel) %>%
   summarise(value = max(value, na.rm = TRUE), .groups = "drop")
 
-# 1. Build plot (linear trends + 95% CI bands fit to all points)
+# Build plot (linear trends + 95% CI bands fit to all points)
 a <- ggplot(df_dom.long, aes(x = WaterLevel, y = value, group = variable, color = variable)) +
   geom_point(alpha = 0.3) +
   geom_smooth(method = "lm", se = TRUE, linewidth = 0.8) +
@@ -535,7 +734,7 @@ a <- ggplot(df_dom.long, aes(x = WaterLevel, y = value, group = variable, color 
 
 print(a)
 
-# 2. Extract linear trend statistics per Ecosystem & variable (matching geom_smooth)
+# Extract linear trend statistics per Ecosystem & variable (matching geom_smooth)
 trend_table <- df_dom.long %>%
   group_by(Ecosystem, variable) %>%
   summarise(
@@ -563,7 +762,7 @@ trend_table <- df_dom.long %>%
 write.csv(trend_table, "fmax_waterlevel_trend_summary.csv", row.names = FALSE)
 print(trend_table)
 
-# 3. Combine plot with summary table below
+# Combine plot with summary table below
 tbl_grob <- tableGrob(
   trend_table,
   rows = NULL,
@@ -607,7 +806,7 @@ a<- ggplot(df_dom.long, aes(WaterLevel, value, group = variable, color=variable)
   library(gridExtra)
   library(patchwork)
   
-  # 1. Extract trend statistics per Ecosystem & variable
+  # Extract trend statistics per Ecosystem & variable
   trend_table <- df_max %>%
     group_by(Ecosystem, variable) %>%
     summarise(
@@ -635,42 +834,11 @@ a<- ggplot(df_dom.long, aes(WaterLevel, value, group = variable, color=variable)
   write.csv(trend_table, "dom_waterlevel_trend_summary.csv", row.names = FALSE)
   print(trend_table)
   
-  # 2. Optional: Place the table neatly underneath your ggplot
-  tbl_grob <- tableGrob(
-    trend_table,
-    rows = NULL,
-    theme = ttheme_minimal(
-      base_size = 8,
-      core = list(bg_params = list(fill = c("#F8FAFC", "#FFFFFF"), col = "#E2E8F0")),
-      colhead = list(bg_params = list(fill = "#E2E8F0", col = "#CBD5E1"))
-    )
-  )
   
   # Combine plot `a` on top and table below (adjust heights as needed)
   combined_plot <- a / wrap_elements(tbl_grob) + plot_layout(heights = c(2.5, 1))
   ggsave("dom_waterlevel_trends_with_table.png", combined_plot, width = 12, height = 10, dpi = 300)  
   
-  
-  
-
-####DOM Components vs Water Level
-a<-plot(dom$WaterLevel,dom$C1)
-b<-plot(dom$WaterLevel,dom$C2)
-c<-plot(dom$WaterLevel,dom$C3)
-d<-plot(dom$WaterLevel,dom$C4)
-e<-plot(dom$WaterLevel,dom$C5)
-f<-plot(dom$WaterLevel,dom$C6)
-
-a<-plot(dom$WaterLevel,dom$DOC)
-b<-plot(dom$WaterLevel,dom$SUVA254)
-c<-plot(dom$WaterLevel,dom$SR)
-d<-plot(dom$WaterLevel,dom$E2_E3)
-e<-plot(dom$WaterLevel,dom$slp350_400)
-f<-plot(dom$WaterLevel,dom$slp274_295)
-g<-plot(dom$WaterLevel,dom$HIX)
-h<-plot(dom$WaterLevel,dom$BIX)
-i<-plot(dom$WaterLevel,dom$FI)
-
 
 
 ####DOM Components vs Water Level
@@ -701,7 +869,7 @@ library(broom)
 library(gridExtra)
 library(patchwork)
 
-# 1. Extract trend statistics per Ecosystem & variable
+# Extract trend statistics per Ecosystem & variable
 trend_table <- df_max %>%
   group_by(Ecosystem, variable) %>%
   summarise(
@@ -734,7 +902,7 @@ library(dplyr)
 library(tidyr)
 library(ggplot2)
 
-#### 1. Select & Pivot All DOM Variables vs Water Level
+#### Select & Pivot All DOM Variables vs Water Level
 dom_vars <- c(
   "FMax_C1", "FMax_C2", "FMax_C3", "FMax_C4", "FMax_C5", "FMax_C6",
   "C1", "C2", "C3", "C4", "C5", "C6",
@@ -761,7 +929,7 @@ df_max <- df_dom.long %>%
   group_by(Ecosystem, variable, WaterLevel) %>%
   summarise(value = max(value, na.rm = TRUE), .groups = "drop")
 
-#### 2. Faceted Scatter + Linear Trend Plot (free y-axis per variable)
+#### Faceted Scatter + Linear Trend Plot (free y-axis per variable)
 a <- ggplot(df_dom.long, aes(x = WaterLevel, y = value, group = Ecosystem, color = Ecosystem)) +
   geom_point(alpha = 0.3) +
   geom_smooth(method = "loess", se = TRUE, linewidth = 0.8) +
@@ -784,7 +952,7 @@ a <- ggplot(df_dom.long, aes(x = WaterLevel, y = value, group = Ecosystem, color
 print(a)
 ggsave("dom_all_vars_vs_waterlevel.png", plot = a, width = 16, height = 14, dpi = 300)
 
-#### 3. Export Full Linear Trend Table (matching geom_smooth)
+#### Export Full Linear Trend Table (matching geom_smooth)
 trend_table <- df_dom.long %>%
   group_by(variable, Ecosystem) %>%
   group_modify(~ {
@@ -829,7 +997,7 @@ trend_table <- df_dom.long %>%
 write.csv(trend_table, "dom_all_vars_waterlevel_trends.csv", row.names = FALSE)
 print(trend_table)
 
-#### 4. Compact Comparison Heatmap: Signed R² & Significance (* p<0.05, ** p<0.01, *** p<0.001)
+#### Compact Comparison Heatmap: Signed R² & Significance (* p<0.05, ** p<0.01, *** p<0.001)
 p_heat <- ggplot(trend_table, aes(x = Ecosystem, y = factor(variable, levels = rev(dom_vars)), fill = signed_r2)) +
   geom_tile(color = "white", linewidth = 0.6) +
   geom_text(
@@ -914,927 +1082,3 @@ p_heat <- ggplot(
 
 print(p_heat)
 ggsave("dom_all_vars_waterlevel_heatmap.png", plot = p_heat, width = 9, height = 10, dpi = 300)
-
-
-####DATA ANALYSIS
-##DOC
-qqnorm(dom$DOC)
-gam_formula <- DOC ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem + Date
-gam_model <- gam(
-  gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(gam_model)
-gam.check(gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(gam_model)
-p1<-plot(gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##Lag 1 Model
-dom$DOC_lag1 <- c(NA, head(dom$DOC, -1))
-lag_gam_formula <- DOC ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem + DOC_lag1
-lag_gam_model <- gam(
-  lag_gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(lag_gam_model)
-gam.check(lag_gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(lag_gam_model)
-p1<-plot(lag_gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##GAMM - Generalized Additive Mixed Model
-gamm_model <- gamm(DOC ~ s(as.numeric(WaterLevel), by = Ecosystem) + Year,
-                   data = dom, method = "REML", random = list(Ecosystem = ~1), 
-                   correlation = corAR1(form = ~ Date()))
-
-summary(gamm_model$lme)
-acf(residuals(gamm_model$lme, type = "normalized"))
-pacf(residuals(gamm_model$lme, type = "normalized"))
-summary(gamm_model$gam)
-gam.check(gamm_model$gam, rep = 100)
-
-# Generate conditional predictions and draw in one step
-new_data <- with(dom, expand.grid(
-  WaterLevel = seq(min(WaterLevel), max(WaterLevel), length.out = 100),
-  Ecosystem = levels(Ecosystem),
-  Year = levels(Year)
-))
-
-# Calculate predictions (on the scale of the response)
-# Include the standard error (se.fit = TRUE)
-preds <- predict(gamm_model$gam, newdata = new_data, type = "response", se.fit = TRUE)
-new_data$fit <- preds$fit
-new_data$se.fit <- preds$se.fit
-
-# Plot the overlaid smooths with ggplot2
-a<-ggplot(new_data, aes(x = WaterLevel, y = fit, color = Ecosystem, fill = Ecosystem)) +
-  # Add confidence intervals
-  geom_ribbon(aes(ymin = fit - 2*se.fit, ymax = fit + 2*se.fit), 
-              alpha = 0.2, color = NA) +
-  scale_color_manual(values =c("lightgreen", "green2","brown","brown2","turquoise2"))+
-  # Add the smooth lines
-  geom_line(aes(linetype = Ecosystem), linewidth = 1.5) +
-  scale_linetype_manual(values = c("solid", "solid", "solid", "solid", "solid"))+
-  labs(
-    x = "Water Level (cm)",
-    y = "DOC",
-    color = "Group",
-    fill = "Group"
-  ) +
-  theme_minimal()+
-  theme(legend.position = "none")
-
-
-##HIX
-qqnorm(dom$HIX)
-#p1<- ggplot(data = dom, aes(x = WaterLevel, y = HIX))+
-#p1
-gam_formula <- HIX ~ s(as.numeric(WaterLevel), by = Ecosystem) + Year 
-gam_model <- gam(
-  gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(gam_model)
-gam.check(gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(gam_model)
-#q1<- p1 + stat_smooth(method = "gam", formula = y ~ s(x, k = 12), linewidth = 1.5, color="indianred1") + theme(axis.text.x = element_blank()) 
-p1<-plot(gam_model, scheme = 2, pages = 1, shade = TRUE)
-library(gratia)
-draw(gam_model)
-
-##Lag 1 Model
-dom$HIX_lag1 <- c(NA, head(dom$HIX, -1))
-lag_gam_formula <- HIX ~ s(as.numeric(WaterLevel), by=Ecosystem) + Year + HIX_lag1
-lag_gam_model <- gam(
-  lag_gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(lag_gam_model)
-gam.check(lag_gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(lag_gam_model)
-p1<-plot(lag_gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##GAMM - Generalized Additive Mixed Model
-gamm_model <- gamm(HIX ~ s(as.numeric(WaterLevel), by = Ecosystem) + Year,
-  data = dom, method = "REML", random = list(Ecosystem = ~1), 
-  correlation = corAR1(form = ~ Date()))
-
-summary(gamm_model$lme)
-acf(residuals(gamm_model$lme, type = "normalized"))
-pacf(residuals(gamm_model$lme, type = "normalized"))
-summary(gamm_model$gam)
-gam.check(gamm_model$gam, rep = 100)
-
-# Generate conditional predictions and draw in one step
-new_data <- with(dom, expand.grid(
-  WaterLevel = seq(min(WaterLevel), max(WaterLevel), length.out = 100),
-  Ecosystem = levels(Ecosystem),
-  Year = levels(Year)
-))
-
-# Calculate predictions (on the scale of the response)
-# Include the standard error (se.fit = TRUE)
-preds <- predict(gamm_model$gam, newdata = new_data, type = "response", se.fit = TRUE)
-new_data$fit <- preds$fit
-new_data$se.fit <- preds$se.fit
-
-# Plot the overlaid smooths with ggplot2
-b<-ggplot(new_data, aes(x = WaterLevel, y = fit, color = Ecosystem, fill = Ecosystem)) +
-  # Add confidence intervals
-  geom_ribbon(aes(ymin = fit - 2*se.fit, ymax = fit + 2*se.fit), 
-              alpha = 0.2, color = NA) +
-  scale_color_manual(values =c("lightgreen", "green2","brown","brown2","turquoise2"))+
-  # Add the smooth lines
-  geom_line(aes(linetype = Ecosystem), linewidth = 1.5) +
-  scale_linetype_manual(values = c("solid", "solid", "solid", "solid", "solid"))+
-  labs(
-    x = "Water Level (cm)",
-    y = "HIX",
-    color = "Group",
-    fill = "Group"
-  ) +
-  theme_minimal()+
-  theme(legend.position = "none")
-
-##BIX
-qqnorm(dom$BIX)
-gam_formula <- BIX ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem 
-gam_model <- gam(
-  gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML",
-)
-summary(gam_model)
-gam.check(gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(gam_model)
-p1<-plot(gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##Lag 1 Model
-dom$BIX_lag1 <- c(NA, head(dom$BIX, -1))
-lag_gam_formula <- BIX ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem + BIX_lag1
-lag_gam_model <- gam(
-  lag_gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(lag_gam_model)
-gam.check(lag_gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(lag_gam_model)
-p1<-plot(lag_gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##GAMM - Generalized Additive Mixed Model
-gamm_model <- gamm(BIX ~ s(as.numeric(WaterLevel), by = Ecosystem) + Year,
-                   data = dom, method = "REML", random = list(Ecosystem = ~1), 
-                   correlation = corAR1(form = ~ Date()))
-
-summary(gamm_model$lme)
-acf(residuals(gamm_model$lme, type = "normalized"))
-pacf(residuals(gamm_model$lme, type = "normalized"))
-summary(gamm_model$gam)
-gam.check(gamm_model$gam, rep = 100)
-
-# Generate conditional predictions and draw in one step
-new_data <- with(dom, expand.grid(
-  WaterLevel = seq(min(WaterLevel), max(WaterLevel), length.out = 100),
-  Ecosystem = levels(Ecosystem),
-  Year = levels(Year)
-))
-
-# Calculate predictions (on the scale of the response)
-# Include the standard error (se.fit = TRUE)
-preds <- predict(gamm_model$gam, newdata = new_data, type = "response", se.fit = TRUE)
-new_data$fit <- preds$fit
-new_data$se.fit <- preds$se.fit
-
-# Plot the overlaid smooths with ggplot2
-c<-ggplot(new_data, aes(x = WaterLevel, y = fit, color = Ecosystem, fill = Ecosystem)) +
-  # Add confidence intervals
-  geom_ribbon(aes(ymin = fit - 2*se.fit, ymax = fit + 2*se.fit), 
-              alpha = 0.2, color = NA) +
-  scale_color_manual(values =c("lightgreen", "green2","brown","brown2","turquoise2"))+
-  # Add the smooth lines
-  geom_line(aes(linetype = Ecosystem), linewidth = 1.5) +
-  scale_linetype_manual(values = c("solid", "solid", "solid", "solid", "solid"))+
-  labs(
-    x = "Water Level (cm)",
-    y = "BIX",
-    color = "Group",
-    fill = "Group"
-  ) +
-  theme_minimal()+
-  theme(legend.position = "none")
-
-##FI
-qqnorm(dom$FI)
-gam_formula <- FI ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem
-gam_model <- gam(
-  gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(gam_model)
-gam.check(gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(gam_model)
-p1<-plot(gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##Lag 1 Model
-dom$FI_lag1 <- c(NA, head(dom$FI, -1))
-lag_gam_formula <- FI ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem + FI_lag1
-lag_gam_model <- gam(
-  lag_gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(lag_gam_model)
-gam.check(lag_gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(lag_gam_model)
-p1<-plot(lag_gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-
-##GAMM - Generalized Additive Mixed Model
-gamm_model <- gamm(FI ~ s(as.numeric(WaterLevel), by = Ecosystem) + Year,
-                   data = dom, method = "REML", random = list(Ecosystem = ~1), 
-                   correlation = corAR1(form = ~ Date()))
-
-summary(gamm_model$lme)
-acf(residuals(gamm_model$lme, type = "normalized"))
-pacf(residuals(gamm_model$lme, type = "normalized"))
-summary(gamm_model$gam)
-gam.check(gamm_model$gam, rep = 100)
-
-# Generate conditional predictions and draw in one step
-new_data <- with(dom, expand.grid(
-  WaterLevel = seq(min(WaterLevel), max(WaterLevel), length.out = 100),
-  Ecosystem = levels(Ecosystem),
-  Year = levels(Year)
-))
-
-# Calculate predictions (on the scale of the response)
-# Include the standard error (se.fit = TRUE)
-preds <- predict(gamm_model$gam, newdata = new_data, type = "response", se.fit = TRUE)
-new_data$fit <- preds$fit
-new_data$se.fit <- preds$se.fit
-
-# Plot the overlaid smooths with ggplot2
-d<-ggplot(new_data, aes(x = WaterLevel, y = fit, color = Ecosystem, fill = Ecosystem)) +
-  # Add confidence intervals
-  geom_ribbon(aes(ymin = fit - 2*se.fit, ymax = fit + 2*se.fit), 
-              alpha = 0.2, color = NA) +
-  scale_color_manual(values =c("lightgreen", "green2","brown","brown2","turquoise2"))+
-  # Add the smooth lines
-  geom_line(aes(linetype = Ecosystem), linewidth = 1.5) +
-  scale_linetype_manual(values = c("solid", "solid", "solid", "solid", "solid"))+
-  labs(
-    x = "Water Level (cm)",
-    y = "FI",
-    color = "Group",
-    fill = "Group"
-  ) +
-  theme_minimal()+
-  theme(legend.position = "none")
-
-##SUVA254
-qqnorm(dom$SUVA254)
-gam_formula <- SUVA254 ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem
-gam_model <- gam(
-  gam_formula,
-  data = dom,
-  family = quasi(),
-  method = "REML"
-)
-summary(gam_model)
-gam.check(gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(gam_model)
-p1<-plot(gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-plot_predictions(gam_model, condition = "WaterLevel", points =.5)+
-  theme_classic(base_size = 12)+
-  xlab("Water Level (cm)")
-
-##GAMM - Generalized Additive Mixed Model
-gamm_model <- gamm(SUVA254 ~ s(as.numeric(WaterLevel), by = Ecosystem) + Year,
-                   data = dom, method = "REML", random = list(Ecosystem = ~1), 
-                   correlation = corAR1(form = ~ Date()))
-
-summary(gamm_model$lme)
-acf(residuals(gamm_model$lme, type = "normalized"))
-pacf(residuals(gamm_model$lme, type = "normalized"))
-summary(gamm_model$gam)
-gam.check(gamm_model$gam, rep = 100)
-
-# Generate conditional predictions and draw in one step
-new_data <- with(dom, expand.grid(
-  WaterLevel = seq(min(WaterLevel), max(WaterLevel), length.out = 100),
-  Ecosystem = levels(Ecosystem),
-  Year = levels(Year)
-))
-
-# Calculate predictions (on the scale of the response)
-# Include the standard error (se.fit = TRUE)
-preds <- predict(gamm_model$gam, newdata = new_data, type = "response", se.fit = TRUE)
-new_data$fit <- preds$fit
-new_data$se.fit <- preds$se.fit
-
-# Plot the overlaid smooths with ggplot2
-e<-ggplot(new_data, aes(x = WaterLevel, y = fit, color = Ecosystem, fill = Ecosystem)) +
-  # Add confidence intervals
-  geom_ribbon(aes(ymin = fit - 2*se.fit, ymax = fit + 2*se.fit), 
-              alpha = 0.2, color = NA) +
-  scale_color_manual(values =c("lightgreen", "green2","brown","brown2","turquoise2"))+
-  # Add the smooth lines
-  geom_line(aes(linetype = Ecosystem), linewidth = 1.5) +
-  scale_linetype_manual(values = c("solid", "solid", "solid", "solid", "solid"))+
-  labs(
-    x = "Water Level (cm)",
-    y = "SUVA254",
-    color = "Group",
-    fill = "Group"
-  ) +
-  theme_minimal()+
-  theme(legend.position = "none")
-
-
-##E2:E3
-qqnorm(dom$E2_E3)
-gam_formula <- E2_E3 ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem
-gam_model <- gam(
-  gam_formula,
-  data = dom,
-  family = quasi(),
-  method = "REML"
-)
-summary(gam_model)
-gam.check(gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(gam_model)
-p1<-plot(gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##Lag 1 Model
-dom$E2_E3_lag1 <- c(NA, head(dom$E2_E3, -1))
-lag_gam_formula <- E2_E3 ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem + E2_E3_lag1
-lag_gam_model <- gam(
-  lag_gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(lag_gam_model)
-gam.check(lag_gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(lag_gam_model)
-p1<-plot(lag_gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##GAMM - Generalized Additive Mixed Model
-gamm_model <- gamm(E2_E3 ~ s(as.numeric(WaterLevel), by = Ecosystem) + Year,
-                   data = dom, method = "REML", random = list(Ecosystem = ~1), 
-                   correlation = corAR1(form = ~ Date()))
-
-summary(gamm_model$lme)
-acf(residuals(gamm_model$lme, type = "normalized"))
-pacf(residuals(gamm_model$lme, type = "normalized"))
-summary(gamm_model$gam)
-gam.check(gamm_model$gam, rep = 100)
-
-# Generate conditional predictions and draw in one step
-new_data <- with(dom, expand.grid(
-  WaterLevel = seq(min(WaterLevel), max(WaterLevel), length.out = 100),
-  Ecosystem = levels(Ecosystem),
-  Year = levels(Year)
-))
-
-# Calculate predictions (on the scale of the response)
-# Include the standard error (se.fit = TRUE)
-preds <- predict(gamm_model$gam, newdata = new_data, type = "response", se.fit = TRUE)
-new_data$fit <- preds$fit
-new_data$se.fit <- preds$se.fit
-
-# Plot the overlaid smooths with ggplot2
-f<-ggplot(new_data, aes(x = WaterLevel, y = fit, color = Ecosystem, fill = Ecosystem)) +
-  # Add confidence intervals
-  geom_ribbon(aes(ymin = fit - 2*se.fit, ymax = fit + 2*se.fit), 
-              alpha = 0.2, color = NA) +
-  scale_color_manual(values =c("lightgreen", "green2","brown","brown2","turquoise2"))+
-  # Add the smooth lines
-  geom_line(aes(linetype = Ecosystem), linewidth = 1.5) +
-  scale_linetype_manual(values = c("solid", "solid", "solid", "solid", "solid"))+
-  labs(
-    x = "Water Level (cm)",
-    y = "E2:E3",
-    color = "Group",
-    fill = "Group"
-  ) +
-  theme_minimal()+
-  theme(legend.position = "none")
-
-##SR
-qqnorm(dom$SR)
-gam_formula <- SR ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem 
-gam_model <- gam(
-  gam_formula,
-  data = dom,
-  family = quasi(),
-  method = "REML"
-)
-summary(gam_model)
-gam.check(gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(gam_model)
-p1<-plot(gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##Lag 1 Model
-dom$SR_lag1 <- c(NA, head(dom$SR, -1))
-lag_gam_formula <- SR ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem + SR_lag1
-lag_gam_model <- gam(
-  lag_gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(lag_gam_model)
-gam.check(lag_gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(lag_gam_model)
-p1<-plot(lag_gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##GAMM - Generalized Additive Mixed Model
-gamm_model <- gamm(SR ~ s(as.numeric(WaterLevel), by = Ecosystem) + Year,
-                   data = dom, method = "REML", random = list(Ecosystem = ~1), 
-                   correlation = corAR1(form = ~ Date()))
-
-summary(gamm_model$lme)
-acf(residuals(gamm_model$lme, type = "normalized"))
-pacf(residuals(gamm_model$lme, type = "normalized"))
-summary(gamm_model$gam)
-gam.check(gamm_model$gam, rep = 100)
-
-# Generate conditional predictions and draw in one step
-new_data <- with(dom, expand.grid(
-  WaterLevel = seq(min(WaterLevel), max(WaterLevel), length.out = 100),
-  Ecosystem = levels(Ecosystem),
-  Year = levels(Year)
-))
-
-# Calculate predictions (on the scale of the response)
-# Include the standard error (se.fit = TRUE)
-preds <- predict(gamm_model$gam, newdata = new_data, type = "response", se.fit = TRUE)
-new_data$fit <- preds$fit
-new_data$se.fit <- preds$se.fit
-
-# Plot the overlaid smooths with ggplot2
-g<-ggplot(new_data, aes(x = WaterLevel, y = fit, color = Ecosystem, fill = Ecosystem)) +
-  # Add confidence intervals
-  geom_ribbon(aes(ymin = fit - 2*se.fit, ymax = fit + 2*se.fit), 
-              alpha = 0.2, color = NA) +
-  scale_color_manual(values =c("lightgreen", "green2","brown","brown2","turquoise2"))+
-  # Add the smooth lines
-  geom_line(aes(linetype = Ecosystem), linewidth = 1.5) +
-  scale_linetype_manual(values = c("solid", "solid", "solid", "solid", "solid"))+
-  labs(
-    x = "Water Level (cm)",
-    y = "SR",
-    color = "Group",
-    fill = "Group"
-  ) +
-  theme_minimal()+
-  theme(legend.position = "none")
-
-
-##C1
-qqnorm(dom$C1)
-gam_formula <- C1 ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem
-gam_model <- gam(
-  gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(gam_model)
-gam.check(gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(gam_model)
-p1<-plot(gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##Lag 1 Model
-dom$C1_lag1 <- c(NA, head(dom$C1, -1))
-lag_gam_formula <- C1 ~s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem + C1_lag1
-lag_gam_model <- gam(
-  lag_gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(lag_gam_model)
-gam.check(lag_gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(lag_gam_model)
-p1<-plot(lag_gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##GAMM - Generalized Additive Mixed Model
-gamm_model <- gamm(C1 ~ s(as.numeric(WaterLevel), by = Ecosystem) + Year,
-                   data = dom, method = "REML", random = list(Ecosystem = ~1), 
-                   correlation = corAR1(form = ~ Date()))
-
-summary(gamm_model$lme)
-acf(residuals(gamm_model$lme, type = "normalized"))
-pacf(residuals(gamm_model$lme, type = "normalized"))
-summary(gamm_model$gam)
-gam.check(gamm_model$gam, rep = 100)
-
-# Generate conditional predictions and draw in one step
-new_data <- with(dom, expand.grid(
-  WaterLevel = seq(min(WaterLevel), max(WaterLevel), length.out = 100),
-  Ecosystem = levels(Ecosystem),
-  Year = levels(Year)
-))
-
-# Calculate predictions (on the scale of the response)
-# Include the standard error (se.fit = TRUE)
-preds <- predict(gamm_model$gam, newdata = new_data, type = "response", se.fit = TRUE)
-new_data$fit <- preds$fit
-new_data$se.fit <- preds$se.fit
-
-# Plot the overlaid smooths with ggplot2
-h<-ggplot(new_data, aes(x = WaterLevel, y = fit, color = Ecosystem, fill = Ecosystem)) +
-  # Add confidence intervals
-  geom_ribbon(aes(ymin = fit - 2*se.fit, ymax = fit + 2*se.fit), 
-              alpha = 0.2, color = NA) +
-  scale_color_manual(values =c("lightgreen", "green2","brown","brown2","turquoise2"))+
-  # Add the smooth lines
-  geom_line(aes(linetype = Ecosystem), linewidth = 1.5) +
-  scale_linetype_manual(values = c("solid", "solid", "solid", "solid", "solid"))+
-  labs(
-    x = "Water Level (cm)",
-    y = "% C1",
-    color = "Group",
-    fill = "Group"
-  ) +
-  theme_minimal()+
-  theme(legend.position = "none")
-
-##C2
-qqnorm(dom$C2)
-gam_formula <- C2 ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem
-gam_model <- gam(
-  gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(gam_model)
-gam.check(gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(gam_model)
-p1<-plot(gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##Lag 1 Model
-dom$C2_lag1 <- c(NA, head(dom$C2, -1))
-lag_gam_formula <- C2 ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem + C2_lag1
-lag_gam_model <- gam(
-  lag_gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(lag_gam_model)
-gam.check(lag_gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(lag_gam_model)
-p1<-plot(lag_gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##GAMM - Generalized Additive Mixed Model
-gamm_model <- gamm(C2 ~ s(as.numeric(WaterLevel), by = Ecosystem) + Year,
-                   data = dom, method = "REML", random = list(Ecosystem = ~1), 
-                   correlation = corAR1(form = ~ Date()))
-
-summary(gamm_model$lme)
-acf(residuals(gamm_model$lme, type = "normalized"))
-pacf(residuals(gamm_model$lme, type = "normalized"))
-summary(gamm_model$gam)
-gam.check(gamm_model$gam, rep = 100)
-
-# Generate conditional predictions and draw in one step
-new_data <- with(dom, expand.grid(
-  WaterLevel = seq(min(WaterLevel), max(WaterLevel), length.out = 100),
-  Ecosystem = levels(Ecosystem),
-  Year = levels(Year)
-))
-
-# Calculate predictions (on the scale of the response)
-# Include the standard error (se.fit = TRUE)
-preds <- predict(gamm_model$gam, newdata = new_data, type = "response", se.fit = TRUE)
-new_data$fit <- preds$fit
-new_data$se.fit <- preds$se.fit
-
-# Plot the overlaid smooths with ggplot2
-i<-ggplot(new_data, aes(x = WaterLevel, y = fit, color = Ecosystem, fill = Ecosystem)) +
-  # Add confidence intervals
-  geom_ribbon(aes(ymin = fit - 2*se.fit, ymax = fit + 2*se.fit), 
-              alpha = 0.2, color = NA) +
-  scale_color_manual(values =c("lightgreen", "green2","brown","brown2","turquoise2"))+
-  # Add the smooth lines
-  geom_line(aes(linetype = Ecosystem), linewidth = 1.5) +
-  scale_linetype_manual(values = c("solid", "solid", "solid", "solid", "solid"))+
-  labs(
-    x = "Water Level (cm)",
-    y = "% C2",
-    color = "Group",
-    fill = "Group"
-  ) +
-  theme_minimal()+
-  theme(legend.position = "none")
-
-##C3
-qqnorm(dom$C3)
-gam_formula <- C3 ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem
-gam_model <- gam(
-  gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(gam_model)
-gam.check(gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(gam_model)
-p1<-plot(gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##Lag 1 Model
-dom$C3_lag1 <- c(NA, head(dom$C3, -1))
-lag_gam_formula <- C3 ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem + C3_lag1
-lag_gam_model <- gam(
-  lag_gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(lag_gam_model)
-gam.check(lag_gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(lag_gam_model)
-p1<-plot(lag_gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##GAMM - Generalized Additive Mixed Model
-gamm_model <- gamm(C3 ~ s(as.numeric(WaterLevel), by = Ecosystem) + Year,
-                   data = dom, method = "REML", random = list(Ecosystem = ~1), 
-                   correlation = corAR1(form = ~ Date()))
-
-summary(gamm_model$lme)
-acf(residuals(gamm_model$lme, type = "normalized"))
-pacf(residuals(gamm_model$lme, type = "normalized"))
-summary(gamm_model$gam)
-gam.check(gamm_model$gam, rep = 100)
-
-# Generate conditional predictions and draw in one step
-new_data <- with(dom, expand.grid(
-  WaterLevel = seq(min(WaterLevel), max(WaterLevel), length.out = 100),
-  Ecosystem = levels(Ecosystem),
-  Year = levels(Year)
-))
-
-# Calculate predictions (on the scale of the response)
-# Include the standard error (se.fit = TRUE)
-preds <- predict(gamm_model$gam, newdata = new_data, type = "response", se.fit = TRUE)
-new_data$fit <- preds$fit
-new_data$se.fit <- preds$se.fit
-
-# Plot the overlaid smooths with ggplot2
-j<-ggplot(new_data, aes(x = WaterLevel, y = fit, color = Ecosystem, fill = Ecosystem)) +
-  # Add confidence intervals
-  geom_ribbon(aes(ymin = fit - 2*se.fit, ymax = fit + 2*se.fit), 
-              alpha = 0.2, color = NA) +
-  scale_color_manual(values =c("lightgreen", "green2","brown","brown2","turquoise2"))+
-  # Add the smooth lines
-  geom_line(aes(linetype = Ecosystem), linewidth = 1.5) +
-  scale_linetype_manual(values = c("solid", "solid", "solid", "solid", "solid"))+
-  labs(
-    x = "Water Level (cm)",
-    y = "% C3",
-    color = "Group",
-    fill = "Group"
-  ) +
-  theme_minimal()+
-  theme(legend.position = "none")
-
-##C4
-qqnorm(dom$C4)
-gam_formula <- C4 ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem
-gam_model <- gam(
-  gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(gam_model)
-gam.check(gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(gam_model)
-p1<-plot(gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##Lag 1 Model
-dom$C4_lag1 <- c(NA, head(dom$C4, -1))
-lag_gam_formula <- C4 ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem + C4_lag1
-lag_gam_model <- gam(
-  lag_gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(lag_gam_model)
-gam.check(lag_gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(lag_gam_model)
-p1<-plot(lag_gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##GAMM - Generalized Additive Mixed Model
-gamm_model <- gamm(C4 ~ s(as.numeric(WaterLevel), by = Ecosystem) + Year,
-                   data = dom, method = "REML", random = list(Ecosystem = ~1), 
-                   correlation = corAR1(form = ~ Date()))
-
-summary(gamm_model$lme)
-acf(residuals(gamm_model$lme, type = "normalized"))
-pacf(residuals(gamm_model$lme, type = "normalized"))
-summary(gamm_model$gam)
-gam.check(gamm_model$gam, rep = 100)
-
-# Generate conditional predictions and draw in one step
-new_data <- with(dom, expand.grid(
-  WaterLevel = seq(min(WaterLevel), max(WaterLevel), length.out = 100),
-  Ecosystem = levels(Ecosystem),
-  Year = levels(Year)
-))
-
-# Calculate predictions (on the scale of the response)
-# Include the standard error (se.fit = TRUE)
-preds <- predict(gamm_model$gam, newdata = new_data, type = "response", se.fit = TRUE)
-new_data$fit <- preds$fit
-new_data$se.fit <- preds$se.fit
-
-# Plot the overlaid smooths with ggplot2
-k<-ggplot(new_data, aes(x = WaterLevel, y = fit, color = Ecosystem, fill = Ecosystem)) +
-  # Add confidence intervals
-  geom_ribbon(aes(ymin = fit - 2*se.fit, ymax = fit + 2*se.fit), 
-              alpha = 0.2, color = NA) +
-  scale_color_manual(values =c("lightgreen", "green2","brown","brown2","turquoise2"))+
-  # Add the smooth lines
-  geom_line(aes(linetype = Ecosystem), linewidth = 1.5) +
-  scale_linetype_manual(values = c("solid", "solid", "solid", "solid", "solid"))+
-  labs(
-    x = "Water Level (cm)",
-    y = "% C4",
-    color = "Group",
-    fill = "Group"
-  ) +
-  theme_minimal()+
-  theme(legend.position = "none")
-
-##C5
-qqnorm(dom$C5)
-gam_formula <- C5 ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem
-gam_model <- gam(
-  gam_formula,
-  data = dom,
-  family = quasi(),
-  method = "REML"
-)
-summary(gam_model)
-gam.check(gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(gam_model)
-p1<-plot(gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##Lag 1 Model
-dom$C5_lag1 <- c(NA, head(dom$C5, -1))
-lag_gam_formula <- C5 ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem + C5_lag1
-lag_gam_model <- gam(
-  lag_gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(lag_gam_model)
-gam.check(lag_gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(lag_gam_model)
-p1<-plot(lag_gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##GAMM - Generalized Additive Mixed Model
-gamm_model <- gamm(C5 ~ s(as.numeric(WaterLevel), by = Ecosystem) + Year,
-                   data = dom, method = "REML", random = list(Ecosystem = ~1), 
-                   correlation = corAR1(form = ~ Date()))
-
-summary(gamm_model$lme)
-acf(residuals(gamm_model$lme, type = "normalized"))
-pacf(residuals(gamm_model$lme, type = "normalized"))
-summary(gamm_model$gam)
-gam.check(gamm_model$gam, rep = 100)
-
-# Generate conditional predictions and draw in one step
-new_data <- with(dom, expand.grid(
-  WaterLevel = seq(min(WaterLevel), max(WaterLevel), length.out = 100),
-  Ecosystem = levels(Ecosystem),
-  Year = levels(Year)
-))
-
-# Calculate predictions (on the scale of the response)
-# Include the standard error (se.fit = TRUE)
-preds <- predict(gamm_model$gam, newdata = new_data, type = "response", se.fit = TRUE)
-new_data$fit <- preds$fit
-new_data$se.fit <- preds$se.fit
-
-# Plot the overlaid smooths with ggplot2
-l<-ggplot(new_data, aes(x = WaterLevel, y = fit, color = Ecosystem, fill = Ecosystem)) +
-  # Add confidence intervals
-  geom_ribbon(aes(ymin = fit - 2*se.fit, ymax = fit + 2*se.fit), 
-              alpha = 0.2, color = NA) +
-  scale_color_manual(values =c("lightgreen", "green2","brown","brown2","turquoise2"))+
-  # Add the smooth lines
-  geom_line(aes(linetype = Ecosystem), linewidth = 1.5) +
-  scale_linetype_manual(values = c("solid", "solid", "solid", "solid", "solid"))+
-  labs(
-    x = "Water Level (cm)",
-    y = "% C5",
-    color = "Group",
-    fill = "Group"
-  ) +
-  theme_minimal()+
-  theme(legend.position = "none")
-
-##C6
-qqnorm(dom$C6)
-gam_formula <- C6 ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem
-gam_model <- gam(
-  gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(gam_model)
-gam.check(gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(gam_model)
-p1<-plot(gam_model, scheme = 2, pages = 1, shade = TRUE)
-
-##Lag 1 Model
-dom$C6_lag1 <- c(NA, head(dom$C6, -1))
-lag_gam_formula <- C6 ~ s(as.numeric(WaterLevel)) +s(as.numeric(Year)) + Ecosystem + C6_lag1
-lag_gam_model <- gam(
-  lag_gam_formula,
-  data = dom,
-  family = gaussian(),
-  method = "REML"
-)
-summary(lag_gam_model)
-gam.check(lag_gam_model, pch = 19, cex = 0.3)
-DurbinWatsonTest(lag_gam_model)
-p1<-plot(lag_gam_model, scheme = 2, pages = 1, shade = TRUE)
-#p1<-plot_predictions(lag_gam_model, condition = "Year", 
-#                    points = 0.5)
-#p1<-plot_predictions(lag_gam_model, condition = "WaterLevel", 
-#                     points = 0.5)
-
-##GAMM - Generalized Additive Mixed Model
-gamm_model <- gamm(C6 ~ s(as.numeric(WaterLevel), by = Ecosystem) + Year,
-                   data = dom, method = "REML", random = list(Ecosystem = ~1), 
-                   correlation = corAR1(form = ~ Date()))
-
-summary(gamm_model$lme)
-acf(residuals(gamm_model$lme, type = "normalized"))
-pacf(residuals(gamm_model$lme, type = "normalized"))
-summary(gamm_model$gam)
-gam.check(gamm_model$gam, rep = 100)
-
-# Generate conditional predictions and draw in one step
-new_data <- with(dom, expand.grid(
-  WaterLevel = seq(min(WaterLevel), max(WaterLevel), length.out = 100),
-  Ecosystem = levels(Ecosystem),
-  Year = levels(Year)
-))
-
-# Calculate predictions (on the scale of the response)
-# Include the standard error (se.fit = TRUE)
-preds <- predict(gamm_model$gam, newdata = new_data, type = "response", se.fit = TRUE)
-new_data$fit <- preds$fit
-new_data$se.fit <- preds$se.fit
-
-# Plot the overlaid smooths with ggplot2
-m<-ggplot(new_data, aes(x = WaterLevel, y = fit, color = Ecosystem, fill = Ecosystem)) +
-  # Add confidence intervals
-  geom_ribbon(aes(ymin = fit - 2*se.fit, ymax = fit + 2*se.fit), 
-              alpha = 0.2, color = NA) +
-  scale_color_manual(values =c("lightgreen", "green2","brown","brown2","turquoise2"))+
-  # Add the smooth lines
-  geom_line(aes(linetype = Ecosystem), linewidth = 1.5) +
-  scale_linetype_manual(values = c("solid", "solid", "solid", "solid", "solid"))+
-  labs(
-    x = "Water Level (cm)",
-    y = "% C6",
-    color = "Group",
-    fill = "Group"
-  ) +
-  theme_minimal()+
-  theme(legend.position = "none")
-
-grid.arrange(a,b,c,d,e,f,g,h,i,j,k,l,m, nrow=4,ncol=4)
-#------------------------------------------------------------------------
-
-
-
-
-
-
